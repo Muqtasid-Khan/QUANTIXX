@@ -1,0 +1,345 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private researcher workspace profile without PII (email stays in Firebase Auth).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "institution": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["researcher", "analyst", "student", "portfolio_manager"]
+        },
+        "preferredMode": {
+          "type": "string",
+          "enum": ["discover", "explore", "research"]
+        },
+        "defaultCapital": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "institution", "role", "preferredMode", "defaultCapital", "createdAt", "updatedAt"]
+    },
+    "SavedPortfolio": {
+      "title": "SavedPortfolio",
+      "description": "User-owned optimized or custom multi-asset portfolio allocation.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "exchange": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "sourceLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "symbols": {
+          "type": "array"
+        },
+        "weights": {
+          "type": "array"
+        },
+        "expectedReturn": {
+          "type": "number"
+        },
+        "volatility": {
+          "type": "number"
+        },
+        "sharpeRatio": {
+          "type": "number"
+        },
+        "capital": {
+          "type": "number"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "exchange",
+        "sourceLabel",
+        "symbols",
+        "weights",
+        "expectedReturn",
+        "volatility",
+        "sharpeRatio",
+        "capital",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AnalysisExperiment": {
+      "title": "AnalysisExperiment",
+      "description": "Reproducible quantitative experiment snapshot across the 5 artifacts.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "artifactId": {
+          "type": "string",
+          "enum": ["optimizer", "portfolio", "stochastic", "ml", "decision"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "datasetName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "seed": {
+          "type": "number"
+        },
+        "primaryMetricLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "primaryMetricValue": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "symbols": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "artifactId",
+        "title",
+        "datasetName",
+        "seed",
+        "primaryMetricLabel",
+        "primaryMetricValue",
+        "summary",
+        "symbols",
+        "createdAt"
+      ]
+    },
+    "UploadedDatasetRecord": {
+      "title": "UploadedDatasetRecord",
+      "description": "User-saved market dataset metadata and compact CSV payload for cross-session reload.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "exchange": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "currency": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 12
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["sample_demonstration", "uploaded_user_data", "retrieved_historical", "live_feed"]
+        },
+        "symbolCount": {
+          "type": "number"
+        },
+        "observationCount": {
+          "type": "number"
+        },
+        "missingValuesImputed": {
+          "type": "number"
+        },
+        "symbols": {
+          "type": "array"
+        },
+        "csvPayload": {
+          "type": "string",
+          "maxLength": 400000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "exchange",
+        "currency",
+        "sourceType",
+        "symbolCount",
+        "observationCount",
+        "missingValuesImputed",
+        "symbols",
+        "csvPayload",
+        "createdAt"
+      ]
+    },
+    "GeneratedReportRecord": {
+      "title": "GeneratedReportRecord",
+      "description": "Audit log of PDF/CSV/JSON analytical reports generated by the user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "datasetName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "format": {
+          "type": "string",
+          "enum": ["pdf", "csv", "json"]
+        },
+        "sharpeRatio": {
+          "type": "number"
+        },
+        "expectedReturn": {
+          "type": "number"
+        },
+        "var95Pct": {
+          "type": "number"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "datasetName",
+        "format",
+        "sharpeRatio",
+        "expectedReturn",
+        "var95Pct",
+        "summary",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-isolated researcher profile document."
+    },
+    "/portfolios/{portfolioId}": {
+      "schema": { "$ref": "#/entities/SavedPortfolio" },
+      "description": "User-saved portfolio allocations with risk-return diagnostics."
+    },
+    "/experiments/{experimentId}": {
+      "schema": { "$ref": "#/entities/AnalysisExperiment" },
+      "description": "Saved optimization, stochastic, ML, and integrated decision runs."
+    },
+    "/datasets/{datasetId}": {
+      "schema": { "$ref": "#/entities/UploadedDatasetRecord" },
+      "description": "Saved user-uploaded market datasets for multi-session reproducibility."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/GeneratedReportRecord" },
+      "description": "Archive of generated quantitative research reports."
+    }
+  }
+}

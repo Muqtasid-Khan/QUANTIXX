@@ -1,0 +1,249 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared Hardened Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'institution', 'role', 'preferredMode', 'defaultCapital', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'displayName', 'institution', 'role', 'preferredMode', 'defaultCapital', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.uid == userId &&
+      data.uid == request.auth.uid &&
+      isBoundedString(data.displayName, 1, 80) &&
+      isBoundedString(data.institution, 0, 120) &&
+      data.role in ['researcher', 'analyst', 'student', 'portfolio_manager'] &&
+      data.preferredMode in ['discover', 'explore', 'research'] &&
+      data.defaultCapital is number &&
+      data.defaultCapital >= 1000 &&
+      data.defaultCapital <= 100000000000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPortfolio(data, portfolioId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'name', 'exchange', 'sourceLabel', 'symbols', 'weights',
+        'expectedReturn', 'volatility', 'sharpeRatio', 'capital', 'notes', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'name', 'exchange', 'sourceLabel', 'symbols', 'weights',
+        'expectedReturn', 'volatility', 'sharpeRatio', 'capital', 'notes', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == portfolioId &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      isBoundedString(data.name, 1, 100) &&
+      isBoundedString(data.exchange, 1, 40) &&
+      isBoundedString(data.sourceLabel, 1, 100) &&
+      data.symbols is list &&
+      data.symbols.size() >= 2 &&
+      data.symbols.size() <= 20 &&
+      data.symbols[0] is string &&
+      data.weights is list &&
+      data.weights.size() == data.symbols.size() &&
+      data.weights[0] is number &&
+      data.expectedReturn is number &&
+      data.volatility is number &&
+      data.sharpeRatio is number &&
+      data.capital is number &&
+      data.capital >= 1000 &&
+      isBoundedString(data.notes, 0, 400) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidExperiment(data, experimentId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'artifactId', 'title', 'datasetName', 'seed',
+        'primaryMetricLabel', 'primaryMetricValue', 'summary', 'symbols', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'artifactId', 'title', 'datasetName', 'seed',
+        'primaryMetricLabel', 'primaryMetricValue', 'summary', 'symbols', 'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == experimentId &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      data.artifactId in ['optimizer', 'portfolio', 'stochastic', 'ml', 'decision'] &&
+      isBoundedString(data.title, 1, 120) &&
+      isBoundedString(data.datasetName, 1, 120) &&
+      data.seed is number &&
+      isBoundedString(data.primaryMetricLabel, 1, 60) &&
+      isBoundedString(data.primaryMetricValue, 1, 60) &&
+      isBoundedString(data.summary, 1, 600) &&
+      data.symbols is list &&
+      data.symbols.size() >= 1 &&
+      data.symbols.size() <= 20 &&
+      data.symbols[0] is string &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidDataset(data, datasetId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'name', 'exchange', 'currency', 'sourceType',
+        'symbolCount', 'observationCount', 'missingValuesImputed', 'symbols', 'csvPayload', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'name', 'exchange', 'currency', 'sourceType',
+        'symbolCount', 'observationCount', 'missingValuesImputed', 'symbols', 'csvPayload', 'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == datasetId &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      isBoundedString(data.name, 1, 120) &&
+      isBoundedString(data.exchange, 1, 60) &&
+      isBoundedString(data.currency, 1, 12) &&
+      data.sourceType in ['sample_demonstration', 'uploaded_user_data', 'retrieved_historical', 'live_feed'] &&
+      data.symbolCount is number &&
+      data.symbolCount >= 1 &&
+      data.symbolCount <= 25 &&
+      data.observationCount is number &&
+      data.observationCount >= 1 &&
+      data.missingValuesImputed is number &&
+      data.missingValuesImputed >= 0 &&
+      data.symbols is list &&
+      data.symbols.size() >= 1 &&
+      data.symbols.size() <= 25 &&
+      data.symbols[0] is string &&
+      isBoundedString(data.csvPayload, 0, 400000) &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidReport(data, reportId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'title', 'datasetName', 'format',
+        'sharpeRatio', 'expectedReturn', 'var95Pct', 'summary', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'title', 'datasetName', 'format',
+        'sharpeRatio', 'expectedReturn', 'var95Pct', 'summary', 'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == reportId &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      isBoundedString(data.title, 1, 120) &&
+      isBoundedString(data.datasetName, 1, 120) &&
+      data.format in ['pdf', 'csv', 'json'] &&
+      data.sharpeRatio is number &&
+      data.expectedReturn is number &&
+      data.var95Pct is number &&
+      isBoundedString(data.summary, 1, 600) &&
+      data.createdAt is timestamp;
+    }
+
+    // Users Collection (strictly owner-isolated, no listing)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'institution', 'role', 'preferredMode', 'defaultCapital', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // Saved Portfolios
+    match /portfolios/{portfolioId} {
+      allow get: if isSignedIn() && isValidId(portfolioId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(portfolioId) &&
+        isValidPortfolio(incoming(), portfolioId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(portfolioId) &&
+        existing().ownerId == request.auth.uid &&
+        isValidPortfolio(incoming(), portfolioId) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'notes', 'weights', 'expectedReturn', 'volatility', 'sharpeRatio', 'capital', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(portfolioId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Analysis Experiments
+    match /experiments/{experimentId} {
+      allow get: if isSignedIn() && isValidId(experimentId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(experimentId) &&
+        isValidExperiment(incoming(), experimentId) &&
+        incoming().createdAt == request.time;
+      allow delete: if isSignedIn() && isValidId(experimentId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Uploaded Datasets
+    match /datasets/{datasetId} {
+      allow get: if isSignedIn() && isValidId(datasetId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(datasetId) &&
+        isValidDataset(incoming(), datasetId) &&
+        incoming().createdAt == request.time;
+      allow delete: if isSignedIn() && isValidId(datasetId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Generated Reports Archive
+    match /reports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidId(reportId) &&
+        isValidReport(incoming(), reportId) &&
+        incoming().createdAt == request.time;
+      allow delete: if isSignedIn() && isValidId(reportId) && existing().ownerId == request.auth.uid;
+    }
+  }
+}

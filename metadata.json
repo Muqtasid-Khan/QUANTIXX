@@ -1,0 +1,6 @@
+{
+  "name": "QUANTIX — Quantitative Finance & Intelligence Platform",
+  "description": "Interdisciplinary quantitative finance research and decision-support terminal integrating Optimization Theory, Portfolio Theory, Stochastic Calculus, and Machine Learning with Pakistan Stock Exchange analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
