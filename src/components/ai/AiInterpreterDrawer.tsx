@@ -54,6 +54,7 @@ interface ChatMessage {
   text: string;
   authEpoch: number;
   sourceLabel?: string;
+  failedQuestion?: string;
 }
 
 interface SpeechRecognitionAlternativeLike {
@@ -130,6 +131,47 @@ function rankEnglishVoice(v: SpeechSynthesisVoice): number {
   if (name.includes('samantha') || name.includes('daniel') || name.includes('aria') || name.includes('guy')) score += 20;
   if (v.default) score += 5;
   return score;
+}
+
+function formatReadableError(raw: string): string {
+  let current = raw.trim();
+  let code: number | undefined;
+
+  for (let depth = 0; depth < 4; depth++) {
+    if (!current.startsWith('{')) break;
+    try {
+      const parsed = JSON.parse(current) as {
+        error?: { code?: number; message?: string } | string;
+        code?: number;
+        message?: string;
+      };
+      const inner = typeof parsed.error === 'object' && parsed.error !== null ? parsed.error : parsed;
+      if (typeof inner.code === 'number') code = inner.code;
+      if (typeof inner.message === 'string' && inner.message.trim()) {
+        current = inner.message.trim();
+        continue;
+      }
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        current = parsed.error.trim();
+        continue;
+      }
+      break;
+    } catch {
+      break;
+    }
+  }
+
+  const lower = current.toLowerCase();
+  if (code === 503 || lower.includes('high demand') || lower.includes('unavailable') || lower.includes('overloaded')) {
+    return 'The AI model is temporarily experiencing high demand. Please try again in a moment.';
+  }
+  if (code === 429 || lower.includes('quota') || lower.includes('resource_exhausted')) {
+    return 'AI service rate limit reached. Please wait a few seconds and try again.';
+  }
+  if (code === 403 || lower.includes('api_key_invalid') || lower.includes('permission_denied')) {
+    return 'AI API authentication failed. Please verify the configured API key.';
+  }
+  return current || 'Unable to generate an AI response right now. Please try again.';
 }
 
 const STATE_TEXT: Record<RobotState, string> = {
@@ -470,15 +512,30 @@ export const AiInterpreterDrawer: React.FC<AiInterpreterDrawerProps> = ({
       warmUpSpeech();
 
       const activeEpoch = authEpochRef.current;
-      const history: ConversationHistoryTurn[] = isAuthenticated
-        ? messages
-            .filter(
-              (m): m is ChatMessage & { role: 'user' | 'assistant' } =>
-                m.authEpoch === activeEpoch && (m.role === 'user' || m.role === 'assistant')
-            )
-            .slice(-4)
-            .map((m) => ({ role: m.role, text: m.text }))
-        : [];
+      const history: ConversationHistoryTurn[] = [];
+      if (isAuthenticated) {
+        for (const m of messages) {
+          if (m.authEpoch !== activeEpoch) continue;
+          if (m.role !== 'user' && m.role !== 'assistant') continue;
+          if (!m.text.trim()) continue;
+          const prev = history[history.length - 1];
+          if (!prev) {
+            if (m.role === 'user') history.push({ role: 'user', text: m.text });
+            continue;
+          }
+          if (prev.role !== m.role) {
+            history.push({ role: m.role, text: m.text });
+          } else {
+            history[history.length - 1] = { role: m.role, text: m.text };
+          }
+        }
+        if (history.length > 0 && history[history.length - 1].role === 'user') {
+          history.pop();
+        }
+        if (history.length > 4) {
+          history.splice(0, history.length - 4);
+        }
+      }
 
       setQuestion('');
       stopSpeaking();
@@ -674,13 +731,16 @@ export const AiInterpreterDrawer: React.FC<AiInterpreterDrawerProps> = ({
             }
           }
 
-          if (streamError && !accumulatedText) {
+          if ((streamError || !accumulatedText.trim()) && !accumulatedText.trim()) {
             stopSpeaking();
             setRobotState('error');
+            const readable = formatReadableError(
+              streamError ?? 'No response received from Q. Please try again.'
+            );
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantMsgId
-                  ? { ...m, role: 'error', text: streamError ?? 'Streaming error.' }
+                  ? { ...m, role: 'error', text: readable, failedQuestion: q }
                   : m
               )
             );
@@ -777,7 +837,12 @@ export const AiInterpreterDrawer: React.FC<AiInterpreterDrawerProps> = ({
               id: msgIdRef.current++,
               role: 'error',
               authEpoch: activeEpoch,
-              text: fallbackData.error || 'Failed to generate AI interpretation.',
+              text: formatReadableError(
+                typeof fallbackData.error === 'string'
+                  ? fallbackData.error
+                  : 'Failed to generate AI interpretation.'
+              ),
+              failedQuestion: q,
             },
           ]);
           return;
@@ -791,7 +856,12 @@ export const AiInterpreterDrawer: React.FC<AiInterpreterDrawerProps> = ({
             id: msgIdRef.current++,
             role: 'error',
             authEpoch: activeEpoch,
-            text: errData.error || 'Failed to generate AI interpretation.',
+            text: formatReadableError(
+              typeof errData.error === 'string'
+                ? errData.error
+                : 'Failed to generate AI interpretation.'
+            ),
+            failedQuestion: q,
           },
         ]);
       } catch (err) {
@@ -830,7 +900,10 @@ export const AiInterpreterDrawer: React.FC<AiInterpreterDrawerProps> = ({
             id: msgIdRef.current++,
             role: 'error',
             authEpoch: activeEpoch,
-            text: err instanceof Error ? err.message : 'Network error reaching interpretation service.',
+            text: formatReadableError(
+              err instanceof Error ? err.message : 'Network error reaching interpretation service.'
+            ),
+            failedQuestion: q,
           },
         ]);
       } finally {
@@ -1402,6 +1475,19 @@ export const AiInterpreterDrawer: React.FC<AiInterpreterDrawerProps> = ({
                     }`}
                   >
                     <div>{m.text}</div>
+                    {m.role === 'error' && m.failedQuestion && (
+                      <div className="mt-2 pt-2 border-t border-rose-800/40 flex justify-end">
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => void handleAsk(m.failedQuestion)}
+                          className="inline-flex items-center gap-1 rounded border border-rose-700/60 bg-rose-900/40 px-2.5 py-1 text-[10px] font-medium text-rose-100 hover:bg-rose-900/70 disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          <span>Retry</span>
+                        </button>
+                      </div>
+                    )}
                     {m.role === 'assistant' && (
                       <div className="flex items-center justify-between pt-2 border-t border-[#263C52]/70 text-[10px] text-[#D8DEE5]/60">
                         <span>{m.sourceLabel ?? 'Verified Output'}</span>

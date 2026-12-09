@@ -1,5 +1,5 @@
 import { Router, type Response } from 'express';
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, type GenerateContentResponse } from '@google/genai';
 import { resolveOptionalFirebaseAuth, type AuthenticatedRequest } from '../middleware/auth.ts';
 import {
   AUTHENTICATED_SYSTEM_INSTRUCTION,
@@ -8,9 +8,13 @@ import {
   getGuestFallbackReply,
   tryAuthenticatedFastReply,
   tryGuestModeReply,
+  tryServerVerifiedKnowledgeAnswer,
   type ServerConversationTurn,
 } from './quantixServerKnowledge.ts';
 import type { GroundedQuantContext } from '../../src/services/quantixKnowledge.ts';
+
+const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
+const FALLBACK_GEMINI_MODEL = 'gemini-3.1-flash-lite';
 
 let cachedGeminiClient: GoogleGenAI | null = null;
 let cachedGeminiKey = '';
@@ -40,20 +44,42 @@ interface IncomingHistoryItem {
   text?: unknown;
 }
 
+/**
+ * Ensures history strictly alternates user -> model and ends on model so Gemini
+ * never receives invalid consecutive user messages if a previous turn errored.
+ */
 function sanitizeHistory(history: unknown): ServerConversationTurn[] {
   if (!Array.isArray(history)) return [];
-  return (history as IncomingHistoryItem[])
+  const valid = (history as IncomingHistoryItem[])
     .filter(
       (m): m is ServerConversationTurn =>
         (m?.role === 'user' || m?.role === 'assistant') &&
         typeof m.text === 'string' &&
         m.text.trim().length > 0
     )
-    .slice(-4)
+    .slice(-6)
     .map((m) => ({
       role: m.role,
       text: m.text.trim().slice(0, 900),
     }));
+
+  const alternating: ServerConversationTurn[] = [];
+  for (const item of valid) {
+    const prev = alternating[alternating.length - 1];
+    if (!prev) {
+      if (item.role === 'user') alternating.push(item);
+      continue;
+    }
+    if (prev.role !== item.role) {
+      alternating.push(item);
+    } else {
+      alternating[alternating.length - 1] = item;
+    }
+  }
+  if (alternating.length > 0 && alternating[alternating.length - 1].role === 'user') {
+    alternating.pop();
+  }
+  return alternating.slice(-4);
 }
 
 function questionNeedsWorkspaceContext(question: string): boolean {
@@ -97,6 +123,186 @@ function buildAuthenticatedGeminiContents(
   ];
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function unwrapJsonErrorMessage(raw: string): { code?: number; statusText?: string; message: string } {
+  let current = raw.trim();
+  let code: number | undefined;
+  let statusText: string | undefined;
+
+  for (let depth = 0; depth < 4; depth++) {
+    if (!current.startsWith('{')) break;
+    try {
+      const parsed = JSON.parse(current) as {
+        error?: { code?: number; status?: string; message?: string } | string;
+        code?: number;
+        status?: string;
+        message?: string;
+      };
+      const inner = typeof parsed.error === 'object' && parsed.error !== null ? parsed.error : parsed;
+      if (typeof inner.code === 'number') code = inner.code;
+      if (typeof inner.status === 'string') statusText = inner.status;
+      if (typeof inner.message === 'string' && inner.message.trim()) {
+        current = inner.message.trim();
+        continue;
+      }
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        current = parsed.error.trim();
+        continue;
+      }
+      break;
+    } catch {
+      break;
+    }
+  }
+
+  return { code, statusText, message: current };
+}
+
+function extractReadableGeminiError(err: unknown): {
+  status: number;
+  message: string;
+  retryable: boolean;
+} {
+  const errObj = typeof err === 'object' && err !== null ? (err as { status?: unknown; code?: unknown; message?: unknown }) : {};
+  const rawMessage = err instanceof Error ? err.message : typeof errObj.message === 'string' ? errObj.message : String(err);
+  const unwrapped = unwrapJsonErrorMessage(rawMessage);
+  const explicitStatus =
+    typeof errObj.status === 'number'
+      ? errObj.status
+      : typeof errObj.code === 'number'
+      ? errObj.code
+      : unwrapped.code;
+  const combined = `${explicitStatus ?? ''} ${unwrapped.statusText ?? ''} ${unwrapped.message}`.toLowerCase();
+
+  if (combined.includes('api_key_invalid') || combined.includes('permission_denied') || explicitStatus === 403) {
+    return {
+      status: 403,
+      message: 'AI API authentication failed. Please verify GEMINI_API_KEY in Settings > Secrets.',
+      retryable: false,
+    };
+  }
+  if (combined.includes('resource_exhausted') || combined.includes('quota') || explicitStatus === 429) {
+    return {
+      status: 429,
+      message: 'AI service rate limit reached. Please wait a few seconds and try again.',
+      retryable: true,
+    };
+  }
+  if (
+    explicitStatus === 503 ||
+    explicitStatus === 504 ||
+    explicitStatus === 502 ||
+    explicitStatus === 500 ||
+    combined.includes('unavailable') ||
+    combined.includes('high demand') ||
+    combined.includes('overloaded') ||
+    combined.includes('econnreset') ||
+    combined.includes('etimedout')
+  ) {
+    return {
+      status: explicitStatus && explicitStatus >= 500 && explicitStatus < 600 ? explicitStatus : 503,
+      message: 'The AI model is temporarily experiencing high demand. Please try again in a moment.',
+      retryable: true,
+    };
+  }
+  return {
+    status: explicitStatus && explicitStatus >= 400 && explicitStatus < 600 ? explicitStatus : 500,
+    message: unwrapped.message || 'Unable to generate an AI response right now. Please try again.',
+    retryable: false,
+  };
+}
+
+function buildModelConfig(model: string, systemInstruction: string) {
+  if (model === PRIMARY_GEMINI_MODEL) {
+    return {
+      systemInstruction,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+    };
+  }
+  return { systemInstruction };
+}
+
+async function openGeminiStreamWithRetry(
+  ai: GoogleGenAI,
+  contents: ReturnType<typeof buildAuthenticatedGeminiContents>,
+  systemInstruction: string,
+  signal: { aborted: boolean }
+): Promise<{
+  iterator: AsyncIterator<GenerateContentResponse>;
+  firstChunk: GenerateContentResponse | null;
+  model: string;
+}> {
+  const attempts: { model: string; delayMs: number }[] = [
+    { model: PRIMARY_GEMINI_MODEL, delayMs: 0 },
+    { model: PRIMARY_GEMINI_MODEL, delayMs: 450 },
+    { model: FALLBACK_GEMINI_MODEL, delayMs: 600 },
+  ];
+
+  let lastErr: unknown = null;
+  for (const attempt of attempts) {
+    if (signal.aborted) {
+      throw new Error('Request cancelled.');
+    }
+    if (attempt.delayMs > 0) {
+      await sleep(attempt.delayMs);
+      if (signal.aborted) throw new Error('Request cancelled.');
+    }
+    try {
+      const stream = await ai.models.generateContentStream({
+        model: attempt.model,
+        contents,
+        config: buildModelConfig(attempt.model, systemInstruction),
+      });
+      const iterator = stream[Symbol.asyncIterator]();
+      const first = await iterator.next();
+      return {
+        iterator,
+        firstChunk: first.done ? null : first.value,
+        model: attempt.model,
+      };
+    } catch (err) {
+      lastErr = err;
+      const info = extractReadableGeminiError(err);
+      if (!info.retryable) throw err;
+    }
+  }
+  throw lastErr;
+}
+
+async function generateGeminiContentWithRetry(
+  ai: GoogleGenAI,
+  contents: ReturnType<typeof buildAuthenticatedGeminiContents>,
+  systemInstruction: string
+): Promise<GenerateContentResponse> {
+  const attempts: { model: string; delayMs: number }[] = [
+    { model: PRIMARY_GEMINI_MODEL, delayMs: 0 },
+    { model: PRIMARY_GEMINI_MODEL, delayMs: 450 },
+    { model: FALLBACK_GEMINI_MODEL, delayMs: 600 },
+  ];
+
+  let lastErr: unknown = null;
+  for (const attempt of attempts) {
+    if (attempt.delayMs > 0) {
+      await sleep(attempt.delayMs);
+    }
+    try {
+      return await ai.models.generateContent({
+        model: attempt.model,
+        contents,
+        config: buildModelConfig(attempt.model, systemInstruction),
+      });
+    } catch (err) {
+      lastErr = err;
+      const info = extractReadableGeminiError(err);
+      if (!info.retryable) throw err;
+    }
+  }
+  throw lastErr;
+}
+
 function writeSseSingleReply(
   res: Response,
   text: string,
@@ -126,9 +332,9 @@ export const aiRouter = Router();
 
 aiRouter.post('/interpret/stream', resolveOptionalFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
   const startedAt = performance.now();
-  let clientClosed = false;
+  const signal = { aborted: false };
   req.on('close', () => {
-    clientClosed = true;
+    signal.aborted = true;
   });
 
   try {
@@ -165,12 +371,6 @@ aiRouter.post('/interpret/stream', resolveOptionalFirebaseAuth, async (req: Auth
         return;
       }
 
-      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache, no-transform');
-      res.setHeader('Connection', 'keep-alive');
-      res.setHeader('X-Accel-Buffering', 'no');
-      res.flushHeaders?.();
-
       // Never forward client history or workspace context in Guest Mode
       const guestContents = [
         {
@@ -179,30 +379,43 @@ aiRouter.post('/interpret/stream', resolveOptionalFirebaseAuth, async (req: Auth
         },
       ];
 
-      const stream = await ai.models.generateContentStream({
-        model: 'gemini-4-hydrogen',
-        contents: guestContents,
-        config: {
-          systemInstruction: GUEST_SYSTEM_INSTRUCTION,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      });
+      const { iterator, firstChunk } = await openGeminiStreamWithRetry(
+        ai,
+        guestContents,
+        GUEST_SYSTEM_INSTRUCTION,
+        signal
+      );
+
+      if (signal.aborted) return;
+
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
 
       let fullText = '';
       let firstTokenMs: number | null = null;
 
-      for await (const chunk of stream) {
-        if (clientClosed) break;
+      const emitChunk = (chunk: GenerateContentResponse | null) => {
+        if (!chunk || signal.aborted) return;
         const delta = chunk.text ?? '';
-        if (!delta) continue;
+        if (!delta) return;
         if (firstTokenMs === null) {
           firstTokenMs = Number((performance.now() - startedAt).toFixed(1));
         }
         fullText += delta;
         res.write(`data: ${JSON.stringify({ type: 'delta', text: delta, firstTokenMs })}\n\n`);
+      };
+
+      emitChunk(firstChunk);
+      while (!signal.aborted) {
+        const next = await iterator.next();
+        if (next.done) break;
+        emitChunk(next.value);
       }
 
-      if (!clientClosed) {
+      if (!signal.aborted) {
         const backendTotalMs = Number((performance.now() - startedAt).toFixed(1));
         const trimmed = fullText.trim() || getGuestFallbackReply(question);
         res.write(
@@ -254,41 +467,72 @@ aiRouter.post('/interpret/stream', resolveOptionalFirebaseAuth, async (req: Auth
       return;
     }
 
+    const contents = buildAuthenticatedGeminiContents(question, safeContext, depth, safeHistory);
+    let streamResult: Awaited<ReturnType<typeof openGeminiStreamWithRetry>>;
+    try {
+      streamResult = await openGeminiStreamWithRetry(
+        ai,
+        contents,
+        AUTHENTICATED_SYSTEM_INSTRUCTION,
+        signal
+      );
+    } catch (geminiErr) {
+      const info = extractReadableGeminiError(geminiErr);
+      if (info.retryable && !signal.aborted) {
+        const verifiedDomainReply = tryServerVerifiedKnowledgeAnswer(
+          question,
+          safeContext,
+          depth,
+          safeHistory
+        );
+        if (verifiedDomainReply) {
+          writeSseSingleReply(res, verifiedDomainReply, startedAt, {
+            accessLevel: 'authenticated',
+            sourceLabel: 'Verified QUANTIX Knowledge',
+            fastPath: false,
+          });
+          return;
+        }
+      }
+      throw geminiErr;
+    }
+
+    const { iterator, firstChunk } = streamResult;
+
+    if (signal.aborted) return;
+
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
-    const contents = buildAuthenticatedGeminiContents(question, safeContext, depth, safeHistory);
-    const stream = await ai.models.generateContentStream({
-      model: 'gemini-4-hydrogen',
-      contents,
-      config: {
-        systemInstruction: AUTHENTICATED_SYSTEM_INSTRUCTION,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      },
-    });
-
     let fullText = '';
     let firstTokenMs: number | null = null;
 
-    for await (const chunk of stream) {
-      if (clientClosed) break;
+    const emitChunk = (chunk: GenerateContentResponse | null) => {
+      if (!chunk || signal.aborted) return;
       const delta = chunk.text ?? '';
-      if (!delta) continue;
+      if (!delta) return;
       if (firstTokenMs === null) {
         firstTokenMs = Number((performance.now() - startedAt).toFixed(1));
       }
       fullText += delta;
       res.write(`data: ${JSON.stringify({ type: 'delta', text: delta, firstTokenMs })}\n\n`);
+    };
+
+    emitChunk(firstChunk);
+    while (!signal.aborted) {
+      const next = await iterator.next();
+      if (next.done) break;
+      emitChunk(next.value);
     }
 
-    if (!clientClosed) {
+    if (!signal.aborted) {
       const backendTotalMs = Number((performance.now() - startedAt).toFixed(1));
       const trimmed = fullText.trim();
       if (!trimmed) {
-        res.write(`data: ${JSON.stringify({ type: 'error', error: 'The AI model returned an empty interpretation.' })}\n\n`);
+        res.write(`data: ${JSON.stringify({ type: 'error', error: 'The AI model returned an empty response. Please try asking again.' })}\n\n`);
       } else {
         res.write(
           `data: ${JSON.stringify({
@@ -307,17 +551,11 @@ aiRouter.post('/interpret/stream', resolveOptionalFirebaseAuth, async (req: Auth
       res.end();
     }
   } catch (err: unknown) {
-    const message =
-      err instanceof Error ? err.message : 'Unexpected server error during streaming interpretation.';
+    if (signal.aborted) return;
+    const { status, message } = extractReadableGeminiError(err);
     if (!res.headersSent) {
-      const status =
-        message.includes('API_KEY_INVALID') || message.includes('PERMISSION_DENIED')
-          ? 403
-          : message.includes('RESOURCE_EXHAUSTED')
-          ? 429
-          : 500;
       res.status(status).json({ error: message });
-    } else if (!clientClosed) {
+    } else {
       res.write(`data: ${JSON.stringify({ type: 'error', error: message })}\n\n`);
       res.end();
     }
@@ -358,19 +596,16 @@ aiRouter.post('/interpret', resolveOptionalFirebaseAuth, async (req: Authenticat
         return;
       }
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: [
+      const response = await generateGeminiContentWithRetry(
+        ai,
+        [
           {
             role: 'user',
             parts: [{ text: `Visitor question: ${question.trim().slice(0, 600)}` }],
           },
         ],
-        config: {
-          systemInstruction: GUEST_SYSTEM_INSTRUCTION,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      });
+        GUEST_SYSTEM_INSTRUCTION
+      );
 
       const text = response.text?.trim() || getGuestFallbackReply(question);
       res.json({
@@ -413,18 +648,34 @@ aiRouter.post('/interpret', resolveOptionalFirebaseAuth, async (req: Authenticat
     }
 
     const contents = buildAuthenticatedGeminiContents(question, safeContext, depth, safeHistory);
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents,
-      config: {
-        systemInstruction: AUTHENTICATED_SYSTEM_INSTRUCTION,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      },
-    });
+    let response: GenerateContentResponse;
+    try {
+      response = await generateGeminiContentWithRetry(ai, contents, AUTHENTICATED_SYSTEM_INSTRUCTION);
+    } catch (geminiErr) {
+      const info = extractReadableGeminiError(geminiErr);
+      if (info.retryable) {
+        const verifiedDomainReply = tryServerVerifiedKnowledgeAnswer(
+          question,
+          safeContext,
+          depth,
+          safeHistory
+        );
+        if (verifiedDomainReply) {
+          res.json({
+            interpretation: verifiedDomainReply,
+            accessLevel: 'authenticated',
+            sourceLabel: 'Verified QUANTIX Knowledge',
+            timings: { backendTotalMs: Number((performance.now() - startedAt).toFixed(1)), fastPath: false },
+          });
+          return;
+        }
+      }
+      throw geminiErr;
+    }
 
     const text = response.text?.trim();
     if (!text) {
-      res.status(502).json({ error: 'The AI model returned an empty interpretation.' });
+      res.status(502).json({ error: 'The AI model returned an empty response. Please try asking again.' });
       return;
     }
 
@@ -435,14 +686,7 @@ aiRouter.post('/interpret', resolveOptionalFirebaseAuth, async (req: Authenticat
       timings: { backendTotalMs: Number((performance.now() - startedAt).toFixed(1)), fastPath: false },
     });
   } catch (err: unknown) {
-    const message =
-      err instanceof Error ? err.message : 'Unexpected server error during interpretation.';
-    const status =
-      message.includes('API_KEY_INVALID') || message.includes('PERMISSION_DENIED')
-        ? 403
-        : message.includes('RESOURCE_EXHAUSTED')
-        ? 429
-        : 500;
+    const { status, message } = extractReadableGeminiError(err);
     res.status(status).json({ error: message });
   }
 });

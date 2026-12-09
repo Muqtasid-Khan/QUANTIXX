@@ -78,7 +78,7 @@ export function tryGuestModeReply(question: string): string | null {
   // 6. Restricted technical / internal / proprietary topics -> polite sign-in invitation
   const isExplainRequest = /^(explain|describe|how does|how do|show|walk me through)\b/.test(qClean);
   const touchesRestrictedTopic =
-    /\b(machine learning|ml|algorithms?|models?|random forest|xgboost|lightgbm|ridge|lasso|neural|svm|svr|svc|knn|mlp|pca|optimiz|kkt|simplex|lagrangian|weights|allocation|stochastic|brownian|gbm|abm|heston|monte carlo|ito|black-scholes|greeks|volatil|var|cvar|value at risk|expected shortfall|drawdown|efficient frontier|markowitz|capm|sharpe|sortino|portfolio theory|risk parity|upload|csv|excel|psx|architecture|workflow|four disciplines|disciplines|formula|equation|backtest|module|engine|implemented|dataset|active|current|my portfolio|developer|muqtasid|codebase|source|prompt|instruction)\b/.test(
+    /\b(machine learning|ml|algorithms?|models?|random forest|xgboost|lightgbm|ridge|lasso|neural|svm|svr|svc|knn|mlp|pca|optimiz|kkt|simplex|lagrangian|weights|allocation|stochastic|brownian|gbm|abm|heston|monte carlo|ito|black-scholes|greeks|volatil|var|cvar|value at risk|expected shortfall|drawdown|efficient frontier|markowitz|capm|sharpe|sortino|calmar|portfolio theory|risk parity|risk metrics?|quantitative finance|covariance|correlation|regression|classification|options?|derivatives?|pricing|alpha|beta|upload|csv|excel|psx|architecture|workflow|four disciplines|disciplines|formula|equation|backtest|module|engine|implemented|dataset|active|current|my portfolio|developer|muqtasid|codebase|source|prompt|instruction)\b/.test(
       q
     );
 
@@ -304,12 +304,12 @@ function answerFollowUp(
   }
 }
 
-export function answerFromServerVerifiedKnowledgeBase(
+export function tryServerVerifiedKnowledgeAnswer(
   question: string,
   ctx?: Partial<GroundedQuantContext>,
   depth: QuantixResponseDepth = 'concise',
   history: ServerConversationTurn[] = []
-): string {
+): string | null {
   const q = question.toLowerCase().trim();
   const qClean = q.replace(/[.!?,]+$/g, '').trim();
   const mlInfo = ctx?.machineLearning;
@@ -392,7 +392,7 @@ export function answerFromServerVerifiedKnowledgeBase(
   }
 
   if (
-    /\b(machine learning|algorithms?|xgboost|lightgbm|ridge|lasso|neural|svm|svr|svc|knn|mlp|pca|forecasting|forecasts?|metrics?)\b/.test(
+    /\b(machine learning|algorithms?|xgboost|lightgbm|ridge|lasso|neural|svm|svr|svc|knn|mlp|pca|forecasting|forecasts?|roc|auc|rmse)\b/.test(
       q
     )
   ) {
@@ -433,7 +433,15 @@ export function answerFromServerVerifiedKnowledgeBase(
     return 'The QUANTIX optimization engine computes constrained portfolio weights across objectives like Max Sharpe, Min Variance, and Target Return. It uses Armijo projected gradient descent with exact Karush-Kuhn-Tucker box-simplex projection and Augmented Lagrangian multipliers to respect bounds, sector caps, and turnover costs.';
   }
 
-  if (q.includes('volatil') || /\b(var|cvar)\b/.test(q) || q.includes('value at risk') || q.includes('drawdown')) {
+  if (
+    q.includes('volatil') ||
+    /\b(var|cvar)\b/.test(q) ||
+    q.includes('value at risk') ||
+    q.includes('drawdown') ||
+    q.includes('risk metric') ||
+    q.includes('risk measure') ||
+    q.includes('expected shortfall')
+  ) {
     const askingLiveRisk = /\b(current|active|my|our|portfolio)\b/.test(q) && optInfo && riskInfo;
     if (askingLiveRisk && optInfo && riskInfo) {
       return `Your active portfolio has ${optInfo.volatilityPct}% annualized volatility, daily 95% Historical Value at Risk of ${riskInfo.historicalVar95Pct}%, Expected Shortfall of ${riskInfo.historicalCvar95Pct}%, and a maximum drawdown of ${riskInfo.maxDrawdownPct}%.`;
@@ -480,5 +488,17 @@ export function answerFromServerVerifiedKnowledgeBase(
     return 'QUANTIX is an integrated quantitative finance and investment intelligence platform. It combines optimization theory, portfolio theory, stochastic calculus, and machine learning in one workflow to analyze markets, build constrained portfolios, measure risk, and run forward simulations.';
   }
 
-  return "I'm not completely sure about that outside QUANTIX's verified capabilities. You can ask me about QUANTIX's optimization engine, efficient frontier, volatility and Value at Risk, stochastic calculus, machine learning algorithms, or your active portfolio metrics.";
+  return null;
+}
+
+export function answerFromServerVerifiedKnowledgeBase(
+  question: string,
+  ctx?: Partial<GroundedQuantContext>,
+  depth: QuantixResponseDepth = 'concise',
+  history: ServerConversationTurn[] = []
+): string {
+  return (
+    tryServerVerifiedKnowledgeAnswer(question, ctx, depth, history) ??
+    "I'm not completely sure about that outside QUANTIX's verified capabilities. You can ask me about QUANTIX's optimization engine, efficient frontier, volatility and Value at Risk, stochastic calculus, machine learning algorithms, or your active portfolio metrics."
+  );
 }
