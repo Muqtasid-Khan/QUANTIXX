@@ -36,8 +36,27 @@ export function computeCovarianceAndCorrelation(
   tradingDaysPerYear = 252
 ): { meanVector: number[]; covMatrix: number[][]; corrMatrix: number[][] } {
   const n = returnSeriesList.length;
-  const T = Math.min(...returnSeriesList.map((r) => r.length));
-  const meansDaily = returnSeriesList.map((r) => mean(r.slice(-T)));
+  if (n < 2) {
+    throw new Error('Covariance estimation requires at least two return series.');
+  }
+  if (!Number.isFinite(tradingDaysPerYear) || tradingDaysPerYear <= 0) {
+    throw new Error('Trading days per year must be a positive finite number.');
+  }
+  const T = returnSeriesList[0]?.length ?? 0;
+  if (T < 2) {
+    throw new Error('Covariance estimation requires at least two observations per asset.');
+  }
+  for (let i = 0; i < n; i++) {
+    if (returnSeriesList[i].length !== T) {
+      throw new Error(
+        'Selected assets have unequal return-series lengths. Align observations by trading date before portfolio analysis.'
+      );
+    }
+    if (!returnSeriesList[i].every(Number.isFinite)) {
+      throw new Error(`Return series ${i + 1} contains missing or non-finite values.`);
+    }
+  }
+  const meansDaily = returnSeriesList.map((r) => mean(r));
   const meanVector = meansDaily.map((m) => m * tradingDaysPerYear);
 
   const covMatrix: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0));
@@ -329,7 +348,41 @@ export function computeVarBreakdown(
   tradingDays = 252,
   mcSeed = 4242
 ): VarBreakdown {
+  if (!Number.isFinite(capital) || capital < 0) {
+    throw new Error('VaR capital must be a non-negative finite number.');
+  }
+  if (!Number.isFinite(confidence) || confidence <= 0 || confidence >= 1) {
+    throw new Error('VaR confidence must be strictly between 0 and 1.');
+  }
+  if (!Number.isInteger(horizonDays) || horizonDays < 1) {
+    throw new Error('VaR horizon must be a positive whole number of trading days.');
+  }
+  if (!Number.isFinite(tradingDays) || tradingDays <= 0) {
+    throw new Error('Trading days must be a positive finite number.');
+  }
+
   const dailyReturns = portfolio.portfolioDailyReturns;
+  if (dailyReturns.length < 2 || !dailyReturns.every(Number.isFinite)) {
+    throw new Error('VaR requires at least two finite portfolio daily returns.');
+  }
+  const nAssets = portfolio.weights.length;
+  if (
+    nAssets < 1 ||
+    portfolio.covMatrix.length !== nAssets ||
+    portfolio.meanVector.length !== nAssets ||
+    portfolio.covMatrix.some((row) => row.length !== nAssets)
+  ) {
+    throw new Error('VaR portfolio weights, mean vector, and covariance matrix dimensions do not match.');
+  }
+  if (
+    !portfolio.weights.every(Number.isFinite) ||
+    !portfolio.meanVector.every(Number.isFinite) ||
+    !Number.isFinite(portfolio.expectedReturn) ||
+    !Number.isFinite(portfolio.volatility)
+  ) {
+    throw new Error('VaR portfolio inputs must all be finite numbers.');
+  }
+
   const horizonScale = Math.sqrt(horizonDays);
 
   // 1. Historical Simulation VaR & CVaR (losses expressed as positive percentages)

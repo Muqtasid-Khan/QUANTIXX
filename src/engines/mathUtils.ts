@@ -74,16 +74,42 @@ export function matVec(A: number[][], x: number[]): number[] {
 }
 
 export function quadForm(w: number[], Sigma: number[][]): number {
+  const n = w.length;
+  if (n === 0 || Sigma.length !== n) {
+    throw new Error('Quadratic form requires a non-empty square matrix matching the weight vector.');
+  }
+  if (!w.every(Number.isFinite)) {
+    throw new Error('Quadratic form weights must all be finite numbers.');
+  }
+  for (let i = 0; i < n; i++) {
+    if (!Array.isArray(Sigma[i]) || Sigma[i].length !== n) {
+      throw new Error('Quadratic form matrix must be square and match the weight vector dimension.');
+    }
+    if (!Sigma[i].every(Number.isFinite)) {
+      throw new Error('Quadratic form matrix must contain only finite numbers.');
+    }
+  }
+
   let total = 0;
-  for (let i = 0; i < w.length; i++) {
+  let magnitude = 0;
+  for (let i = 0; i < n; i++) {
     let rowSum = 0;
-    const row = Sigma[i];
-    for (let j = 0; j < w.length; j++) {
-      rowSum += row[j] * w[j];
+    for (let j = 0; j < n; j++) {
+      const term = w[i] * Sigma[i][j] * w[j];
+      rowSum += Sigma[i][j] * w[j];
+      magnitude += Math.abs(term);
     }
     total += w[i] * rowSum;
   }
-  return Math.max(0, total);
+
+  // Permit tiny floating-point negatives, but do not hide materially invalid variance.
+  const tolerance = 1e-10 * Math.max(1, magnitude);
+  if (total < -tolerance) {
+    throw new Error(
+      `Quadratic form is materially negative (${total}). Check covariance matrix validity.`
+    );
+  }
+  return total < 0 ? 0 : total;
 }
 
 /**
@@ -133,10 +159,25 @@ export function solveLinearSystem(A: number[][], b: number[], ridge = 1e-10): nu
  */
 export function choleskyDecomposition(A: number[][]): number[][] {
   const n = A.length;
-  const L: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0));
+  if (n === 0) {
+    throw new Error('Cholesky decomposition requires a non-empty square matrix.');
+  }
+  for (let i = 0; i < n; i++) {
+    if (!Array.isArray(A[i]) || A[i].length !== n || !A[i].every(Number.isFinite)) {
+      throw new Error('Cholesky decomposition requires a finite square matrix.');
+    }
+    for (let j = 0; j < i; j++) {
+      const scale = Math.max(1, Math.abs(A[i][j]), Math.abs(A[j][i]));
+      if (Math.abs(A[i][j] - A[j][i]) > 1e-10 * scale) {
+        throw new Error('Cholesky decomposition requires a symmetric matrix.');
+      }
+    }
+  }
+
   let jitter = 0;
 
   for (let attempt = 0; attempt < 5; attempt++) {
+    const L: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0));
     let ok = true;
     for (let i = 0; i < n; i++) {
       for (let j = 0; j <= i; j++) {
@@ -157,7 +198,9 @@ export function choleskyDecomposition(A: number[][]): number[][] {
     if (ok) return L;
     jitter = jitter === 0 ? 1e-8 : jitter * 10;
   }
-  return L;
+  throw new Error(
+    'Cholesky decomposition failed after diagonal-jitter attempts. The covariance matrix may not be positive semidefinite.'
+  );
 }
 
 /**

@@ -94,6 +94,13 @@ export async function parseMarketUploadFile(file: File): Promise<ParsedUploadSum
           byDate: new Map(),
         });
       }
+      const existing = grouped.get(sym);
+      if (existing?.byDate.has(dateStr)) {
+        throw new Error(
+          `Duplicate observation for ${sym} on ${dateStr}. Remove duplicate Symbol + Date rows and upload again.`
+        );
+      }
+
       const openVal = openCol && Number.isFinite(Number(row[openCol])) ? Number(row[openCol]) : closeVal;
       const highVal = highCol && Number.isFinite(Number(row[highCol])) ? Number(row[highCol]) : Math.max(openVal, closeVal);
       const lowVal = lowCol && Number.isFinite(Number(row[lowCol])) ? Number(row[lowCol]) : Math.min(openVal, closeVal);
@@ -157,6 +164,13 @@ export async function parseMarketUploadFile(file: File): Promise<ParsedUploadSum
       });
     }
 
+    if (missingImputed > 0) {
+      warnings.push(
+        `${missingImputed} missing price observations were forward-filled or backfilled. ` +
+        `These imputed prices can create artificial zero returns; review the source data before relying on risk estimates.`
+      );
+    }
+
     return buildFinalUploadedDataset(file.name, sortedDates, securities, missingImputed, warnings);
   }
 
@@ -179,6 +193,12 @@ export async function parseMarketUploadFile(file: File): Promise<ParsedUploadSum
     .sort((a, b) => a.date.localeCompare(b.date));
 
   const dates = parsedRows.map((r) => r.date);
+  if (new Set(dates).size !== dates.length) {
+    throw new Error(
+      'Duplicate dates were found in the wide price matrix. Keep exactly one row per trading date.'
+    );
+  }
+
   const securities: SecuritySeries[] = numericAssetCols.map((col) => {
     const rawPrices = parsedRows.map((r) => {
       const v = Number(r.raw[col]);
@@ -242,6 +262,25 @@ function buildFinalUploadedDataset(
   // Construct equal-weighted market index proxy from uploaded assets
   const nDays = dates.length;
   const nAssets = securities.length;
+
+  if (nDays < 2) {
+    throw new Error('Uploaded dataset must contain at least two distinct trading dates.');
+  }
+  if (nAssets < 2) {
+    throw new Error('Uploaded dataset must contain at least two valid securities.');
+  }
+  for (const security of securities) {
+    if (
+      security.bars.length !== nDays ||
+      security.simpleReturns.length !== nDays - 1 ||
+      security.logReturns.length !== nDays - 1
+    ) {
+      throw new Error(
+        `Inconsistent date/return lengths for ${security.symbol}. Check the uploaded observations.`
+      );
+    }
+  }
+
   const benchmarkSimple: number[] = [];
   const benchmarkLog: number[] = [];
   const benchmarkBars: OhlcvBar[] = [];
